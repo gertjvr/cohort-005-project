@@ -29,7 +29,9 @@ name: Agent — Explore The Tickets
 #   read-only. In the explore job the PAT goes to one step, the one that
 #   lists the batch, and that step runs before the agent exists and runs
 #   nothing but `gh` and `jq`. The job's own GITHUB_TOKEN can read the code
-#   and nothing else. So the agent has nothing to write with.
+#   and edit issues, and only the "Claim the batch" step, also before the
+#   agent, puts it in its environment. So the agent has no token to write
+#   with.
 #
 # WHY EXPLORE BEFORE YOU COMMIT
 #   A ticket that looks like twenty minutes and is actually a schema change
@@ -75,12 +77,19 @@ name: Agent — Explore The Tickets
 #     explore to implement is exactly the loop we do want, so `agent:implement`
 #     has to go on with a token that is not the built-in one — and once that
 #     token is in the room, the factory uses it for everything.
-#   secrets.GITHUB_TOKEN — supplied by Actions, and used only to check the
-#     code out. Scoped per job below.
+#   secrets.GITHUB_TOKEN — supplied by Actions, and used to check the code
+#     out and for the working labels, `agent:in-progress`, `agent:blocked` and
+#     `needs-a-human`. A label it adds starts no workflow, so they do not wake
+#     every agent workflow just to skip. Scoped per job below.
 #   The `agent:explore` label. A fresh clone of this repository does not have
 #     it, and no workflow can create the label that starts it. Create it once:
 #       gh label create "agent:explore" --color 5319E7 \
 #         --description "The factory explores this ticket"
+
+# The run's title in the Actions list. Every label on every issue starts this
+# workflow, so the title says whether this run did the work or skipped it.
+# Quoted: unquoted, YAML reads ` #` as a comment and GitHub rejects the file.
+run-name: "${{ github.event.label.name == 'agent:explore' && format('Explore (batch from #{0})', github.event.issue.number) || format('skip ({0})', github.event.label.name) }}"
 
 on:
   issues:
@@ -103,6 +112,7 @@ jobs:
 
     permissions:
       contents: read # the checkout. The tickets are read with FACTORY_PAT.
+      issues: write # the working label, `agent:in-progress`. See "Claim the batch".
 
     # The batch it was given, and the plan it came back with. The apply job
     # reads both.
@@ -147,6 +157,16 @@ jobs:
           echo "Batch: $numbers"
           echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
 
+      - name: Claim the batch
+        env:
+          # The built-in token, not the PAT. A label it adds starts no
+          # workflow, so `agent:in-progress` does not wake every agent
+          # workflow just to have them skip. Only hand-off labels need the PAT.
+          GH_TOKEN: ${{ github.token }}
+          NUMBERS: ${{ steps.batch.outputs.numbers }}
+        run: |
+          set -euo pipefail
+          numbers="$NUMBERS"
           # The trigger comes off, so putting it back on is how you retry.
           # `agent:in-progress` stays on until apply moves the issue on.
           if [ "$numbers" != "[]" ]; then
@@ -222,14 +242,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
-    # No checkout and no agent, so the GITHUB_TOKEN gets nothing. This job
-    # writes with FACTORY_PAT, and it is the only job that can.
-    permissions: {}
+    # No checkout and no agent. This job writes with FACTORY_PAT, except
+    # `needs-a-human`, which goes on with the built-in token so it starts no
+    # workflow.
+    permissions:
+      issues: write # LABEL_TOKEN
 
     env:
       # On the job, which is fine here: nothing in it runs code from the repo
       # or from an agent. It reads the plan as data.
       GH_TOKEN: ${{ secrets.FACTORY_PAT }}
+      # The built-in token, for the working labels. A label it adds starts no
+      # workflow, so `agent:in-progress` and `agent:blocked` stay quiet.
+      LABEL_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
@@ -338,7 +363,7 @@ jobs:
               gh issue edit "$n" \
                 --remove-label "agent:in-progress" --add-label "agent:implement"
             else
-              gh issue edit "$n" \
+              GH_TOKEN="$LABEL_TOKEN" gh issue edit "$n" \
                 --remove-label "agent:in-progress" --add-label "needs-a-human"
             fi
           done
@@ -351,11 +376,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
-    # No checkout and no agent. It writes labels and comments with FACTORY_PAT.
-    permissions: {}
+    # No checkout and no agent. It writes labels and comments with FACTORY_PAT,
+    # except `agent:blocked`, which goes on with the built-in token.
+    permissions:
+      issues: write # LABEL_TOKEN
 
     env:
       GH_TOKEN: ${{ secrets.FACTORY_PAT }}
+      # The built-in token, for the working labels. A label it adds starts no
+      # workflow, so `agent:in-progress` and `agent:blocked` stay quiet.
+      LABEL_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       BATCH: ${{ needs.explore.outputs.batch }}
       RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -368,7 +398,7 @@ jobs:
           for n in $(jq -r '.[]' <<< "$BATCH"); do
             gh issue view "$n" --json labels --jq '.labels[].name' \
               | grep -qx "agent:in-progress" || continue
-            gh issue edit "$n" --add-label "agent:blocked" || true
+            GH_TOKEN="$LABEL_TOKEN" gh issue edit "$n" --add-label "agent:blocked" || true
             gh issue comment "$n" --body \
               "Explore run **failed** — [logs](${RUN_URL}). Re-add \`agent:explore\` to retry. <!-- factory:status -->"
           done

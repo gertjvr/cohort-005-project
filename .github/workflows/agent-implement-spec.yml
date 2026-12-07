@@ -89,14 +89,22 @@ name: Agent — Implement A Spec
 #                               Once a PAT has to be in the room, every other
 #                               call may as well be the same PAT.
 #   secrets.GITHUB_TOKEN      — supplied by Actions, and used for the checkout
-#                               and nothing else. `permissions:` shrinks it to
-#                               match.
+#                               and the working labels, `agent:in-progress`
+#                               and `agent:blocked`. A label it adds starts no
+#                               workflow, so they do not wake every agent
+#                               workflow just to skip. `permissions:` shrinks
+#                               it to match.
 #   The `agent:implement-spec` label. A fresh clone of this repository does
 #     not have it, and no workflow can create the label that starts it. Create
 #     it once (the cron and the button need no label):
 #       gh label create "agent:implement-spec" --color 5319E7 \
 #         --description "Work this spec through the implement-spec queue"
 # ═══════════════════════════════════════════════════════════════════════════
+
+# The run's title in the Actions list. Every label on every issue starts this
+# workflow, so the title says whether this run did the work or skipped it.
+# Quoted: unquoted, YAML reads ` #` as a comment and GitHub rejects the file.
+run-name: "${{ github.event_name == 'issues' && (github.event.label.name == 'agent:implement-spec' && format('Implement spec #{0}', github.event.issue.number) || format('skip ({0})', github.event.label.name)) || (inputs.spec_issue && format('Implement spec #{0}', inputs.spec_issue) || 'Implement spec (queue tick)') }}"
 
 on:
   # 1. A person opens the queue by labelling the spec issue.
@@ -127,8 +135,9 @@ on:
         required: false
         type: string
 
-# A ceiling on the GITHUB_TOKEN, which now only checks the code out. Pushing,
-# labelling, commenting and dispatching all go through FACTORY_PAT.
+# A ceiling on the GITHUB_TOKEN, which checks the code out. The implement job
+# raises it to move the working labels. Pushing, the hand-off labels,
+# commenting and dispatching all go through FACTORY_PAT.
 permissions:
   contents: read # the checkout
 
@@ -399,6 +408,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
+    permissions:
+      contents: read # the checkout
+      issues: write # the working labels, `agent:in-progress` and `agent:blocked`
+
     env:
       GH_REPO: ${{ github.repository }}
       SPEC: ${{ needs.survey.outputs.spec }}
@@ -445,9 +458,11 @@ jobs:
 
       - name: Claim the ticket
         # Moving the label first is what stops a cron tick that lands during a
-        # long build from picking the same ticket up again.
+        # long build from picking the same ticket up again. The built-in token:
+        # `agent:in-progress` is a working label, and one it adds starts no
+        # workflow.
         env:
-          GH_TOKEN: ${{ secrets.FACTORY_PAT }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh label create "agent:in-progress" --color FBCA04 \
@@ -597,6 +612,7 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ secrets.FACTORY_PAT }}
+          LABEL_TOKEN: ${{ github.token }} # `agent:blocked`: starts no workflow
           PR_URL: ${{ steps.ship.outputs.url }}
         run: |
           set -euo pipefail
@@ -614,7 +630,7 @@ jobs:
             # it is parked for a person.
             gh label create "agent:blocked" --color B60205 \
               --description "An agent run failed here. Its comment says how to retry" || true
-            gh issue edit "$TICKET" --add-label "agent:blocked"
+            GH_TOKEN="$LABEL_TOKEN" gh issue edit "$TICKET" --add-label "agent:blocked"
             gh issue comment "$TICKET" \
               --body "The chain could not finish this one (**${{ job.status }}**) — [logs](${RUN_URL}). Left open and labelled for a person. The queue will skip past it. Take \`agent:blocked\` off to put it back in the queue. <!-- factory:status -->"
           fi

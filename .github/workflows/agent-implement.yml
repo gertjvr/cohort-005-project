@@ -36,8 +36,11 @@ name: Agent — Implement A Ticket
 #     hops need it anyway — by default the built-in GITHUB_TOKEN cannot open a
 #     pull request at all, and a label it applies starts no workflow. That
 #     second hop is `agent:review`, the label that starts the reviewer.
-#   secrets.GITHUB_TOKEN — supplied by Actions, and now used for one thing:
-#     the checkout. The `permissions:` block below shrinks it to match.
+#   secrets.GITHUB_TOKEN — supplied by Actions, and used for the checkout and
+#     the working labels, `agent:in-progress` and `agent:blocked`. A label it
+#     adds starts no workflow, which is exactly what a working label wants:
+#     with the PAT, every one of them woke every agent workflow just to skip.
+#     The `permissions:` block below shrinks it to match.
 #   The `agent:implement` label. A fresh clone of this repository does not
 #     have it, and no workflow can create the label that starts it. Create it
 #     once:
@@ -72,16 +75,22 @@ name: Agent — Implement A Ticket
 #   this job's secrets, and a fork can label nothing but can change the code
 #   the agent runs.
 
+# The run's title in the Actions list. Every label on every issue starts this
+# workflow, so the title says whether this run did the work or skipped it.
+# Quoted: unquoted, YAML reads ` #` as a comment and GitHub rejects the file.
+run-name: "${{ github.event.label.name == 'agent:implement' && format('Implement #{0}', github.event.issue.number) || format('skip ({0})', github.event.label.name) }}"
+
 on:
   issues:
     types: [labeled]
 
 # The permissions block. It is per-workflow, and it is a ceiling on the
-# GITHUB_TOKEN — and the GITHUB_TOKEN now only checks the code out. Everything
-# that writes goes through FACTORY_PAT, whose reach is set where you created
+# GITHUB_TOKEN — and the GITHUB_TOKEN only checks the code out and moves the
+# working labels. Everything else that writes goes through FACTORY_PAT, whose reach is set where you created
 # it, not here.
 permissions:
   contents: read # the checkout
+  issues: write # the working labels
 
 # One run per ticket. A second label event on the same issue waits for the
 # first to finish rather than building the same ticket twice at once.
@@ -107,8 +116,10 @@ jobs:
       - name: Transition labels
         # The trigger comes off, so putting it back on is how you retry.
         # `agent:in-progress` goes on until the run ends, however it ends.
+        # The built-in token: these are working labels, and one it adds
+        # starts no workflow.
         env:
-          GH_TOKEN: ${{ secrets.FACTORY_PAT }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # A fresh clone of this repository does not have these labels yet.
           gh label create "agent:in-progress" --color FBCA04 \
@@ -298,7 +309,7 @@ jobs:
       - name: Mark blocked on failure
         if: failure()
         env:
-          GH_TOKEN: ${{ secrets.FACTORY_PAT }}
+          GH_TOKEN: ${{ github.token }} # a working label: starts no workflow
         run: gh issue edit "$ISSUE_NUMBER" --add-label "agent:blocked" || true
 
       - name: Report back on the ticket
