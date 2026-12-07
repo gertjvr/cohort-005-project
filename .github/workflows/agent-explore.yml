@@ -3,9 +3,10 @@ name: Agent — Explore The Tickets
 # The third workflow in the software factory, and the one that runs first.
 #
 # WHAT TRIGGERS IT
-#   Someone puts the `agent:explore` label on an issue. The run then ignores
-#   which issue that was. It explores EVERY open issue labelled
-#   `agent:explore`, together, as one batch.
+#   Someone puts the `agent:explore` label on an issue, and agent-router.yml
+#   dispatches this workflow. The run is not told which issue that was. It
+#   explores EVERY open issue labelled `agent:explore`, together, as one
+#   batch. You can also dispatch it by hand from the Actions tab.
 #
 # WHY A BATCH
 #   Tickets arrive in clumps, and a clump has duplicates in it: the same bug
@@ -83,21 +84,21 @@ name: Agent — Explore The Tickets
 #         --description "The factory explores this ticket"
 
 on:
-  issues:
-    types: [labeled]
+  workflow_dispatch:
 
 # One batch at a time, and never cancelled. A label that lands mid-run queues
 # one more run behind this one, and that run lists the batch again when it
 # starts. The issues this run took are `agent:in-progress` by then, so that
-# batch is only what was labelled mid-run, and nothing is lost. Every other
-# label gets a throwaway group of its own, so it can never bump that queued run.
+# batch is only what was labelled mid-run, and nothing is lost. Several labels
+# at once queue several runs, and each newcomer replaces the one waiting; that
+# shows as "cancelled", and it is harmless, because the one left lists the
+# whole batch anyway.
 concurrency:
-  group: ${{ github.event.label.name == 'agent:explore' && 'agent-explore' || format('ignore-{0}', github.run_id) }}
+  group: agent-explore
   cancel-in-progress: false
 
 jobs:
   explore:
-    if: github.event.label.name == 'agent:explore'
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -289,8 +290,9 @@ jobs:
       - name: Apply the plan
         # Every label below goes on with FACTORY_PAT, and that matters for
         # `agent:implement`: a label applied by the built-in token does not
-        # fire `issues: labeled`, so agent-implement.yml would never wake up
-        # and the chain would end here, silently, with a green tick.
+        # fire `issues: labeled`, so agent-router.yml would never dispatch
+        # agent-implement.yml and the chain would end here, silently, with a
+        # green tick.
         #
         # The findings comments are NOT tagged `<!-- factory:status -->`.
         # They are the one thing the implementer most needs to read.
