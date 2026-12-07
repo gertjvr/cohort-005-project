@@ -86,6 +86,11 @@ name: Agent — Explore The Tickets
 #       gh label create "agent:explore" --color 5319E7 \
 #         --description "The factory explores this ticket"
 
+# The run's title in the Actions list. Every label on every issue starts this
+# workflow, so the title says whether this run did the work or skipped it.
+# Quoted: unquoted, YAML reads ` #` as a comment and GitHub rejects the file.
+run-name: "${{ github.event.label.name == 'agent:explore' && format('Explore (batch from #{0})', github.event.issue.number) || format('skip ({0})', github.event.label.name) }}"
+
 on:
   issues:
     types: [labeled]

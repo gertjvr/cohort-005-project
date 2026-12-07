@@ -70,6 +70,11 @@ name: Agent — Review A Pull Request
 #   fork PR. That is the correct trade: reviewing a stranger's code
 #   with a writable token is how a factory gets robbed.
 
+# The run's title in the Actions list. Every label on every issue starts this
+# workflow, so the title says whether this run did the work or skipped it.
+# Quoted: unquoted, YAML reads ` #` as a comment and GitHub rejects the file.
+run-name: "${{ github.event.label.name == 'agent:review' && format('Review PR #{0}', github.event.pull_request.number) || format('skip ({0})', github.event.label.name) }}"
+
 on:
   pull_request:
     types: [labeled]

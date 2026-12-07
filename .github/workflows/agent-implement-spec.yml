@@ -101,6 +101,11 @@ name: Agent — Implement A Spec
 #         --description "Work this spec through the implement-spec queue"
 # ═══════════════════════════════════════════════════════════════════════════
 
+# The run's title in the Actions list. Every label on every issue starts this
+# workflow, so the title says whether this run did the work or skipped it.
+# Quoted: unquoted, YAML reads ` #` as a comment and GitHub rejects the file.
+run-name: "${{ github.event_name == 'issues' && (github.event.label.name == 'agent:implement-spec' && format('Implement spec #{0}', github.event.issue.number) || format('skip ({0})', github.event.label.name)) || (inputs.spec_issue && format('Implement spec #{0}', inputs.spec_issue) || 'Implement spec (queue tick)') }}"
+
 on:
   # 1. A person opens the queue by labelling the spec issue.
   issues:
