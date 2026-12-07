@@ -1,4 +1,4 @@
-const COMBINING_MARKS = /[̀-ͯ]/g;
+const COMBINING_MARKS = /[\u0300-\u036f]/g;
 
 export function slugify(title: string): string {
   return title
