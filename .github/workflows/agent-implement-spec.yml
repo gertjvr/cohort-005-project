@@ -23,7 +23,7 @@ name: Agent — Implement A Spec
 #
 # THE SHAPE, AS A PICTURE
 #
-#   label (via the router) / cron / self-dispatch
+#   label / cron / self-dispatch
 #             │
 #             ▼
 #        ┌─────────┐   no queue yet    ┌───────────┐
@@ -99,9 +99,10 @@ name: Agent — Implement A Spec
 # ═══════════════════════════════════════════════════════════════════════════
 
 on:
-  # 1. A person opens the queue by labelling the spec issue. That label lands
-  #    on agent-router.yml, which dispatches this workflow (trigger 3) with
-  #    the spec's number.
+  # 1. A person opens the queue by labelling the spec issue.
+  issues:
+    types: [labeled]
+
   # 2. The clock. Every fifteen minutes it looks at the queue and moves it on
   #    one ticket, whether or not anyone asked. This is the trigger that makes
   #    the factory a thing that runs rather than a thing you run: the queue
@@ -116,20 +117,15 @@ on:
   schedule:
     - cron: "*/15 * * * *"
 
-  # 3. The button, the router and the chain. `workflow_dispatch` is how a
-  #    human starts it without labelling anything, how agent-router.yml starts
-  #    it for the label, and how the `chain` job at the bottom starts the next
-  #    ticket. One trigger, three callers.
+  # 3. The button, and the chain. `workflow_dispatch` is how a human starts it
+  #    without labelling anything — and it is how the `chain` job at the bottom
+  #    starts the next ticket. One trigger, two callers.
   workflow_dispatch:
     inputs:
       spec_issue:
         description: "The spec issue number to work. Leave blank to pick up whichever spec is labelled agent:implement-spec."
         required: false
         type: string
-
-# Quoted: unquoted, YAML reads ` #` as the start of a comment and cuts the
-# expression off, and GitHub rejects the whole file.
-run-name: "${{ inputs.spec_issue && format('Implement spec #{0}', inputs.spec_issue) || 'Implement spec (queue tick)' }}"
 
 # A ceiling on the GITHUB_TOKEN, which now only checks the code out. Pushing,
 # labelling, commenting and dispatching all go through FACTORY_PAT.
@@ -141,14 +137,15 @@ permissions:
 # and build it twice. `cancel-in-progress: false` matters just as much — a
 # cron tick must not kill a build that is halfway through.
 #
-# A group holds one running run and one waiting run, and a newcomer replaces
-# the one waiting. Before agent-router.yml, every label on every issue started
-# this workflow and had to be kept out of the group so it could not bump the
-# chain's next run. Now only the label, the cron and the chain start it, and
-# each of those surveys the queue afresh, so losing a waiting run loses
-# nothing: a spec it named is still labelled, and a later run picks it up.
+# Only the runs that can do something join that group. Every label on every
+# issue starts this workflow, and the factory's own labels do too now that
+# FACTORY_PAT applies them (`agent:in-progress` when it claims a ticket,
+# `agent:blocked` when it parks one). A group holds one running run and one
+# waiting run, and a newcomer replaces the one waiting — so those label runs,
+# left in the group, could bump the chain's next run out of the queue. Every
+# other label gets a throwaway group of its own, and is skipped for free.
 concurrency:
-  group: agent-implement-spec
+  group: ${{ (github.event_name != 'issues' || github.event.label.name == 'agent:implement-spec') && 'agent-implement-spec' || format('ignore-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -157,6 +154,11 @@ jobs:
   # consequence — just `gh` and `jq`, so it is cheap enough to run every
   # fifteen minutes forever.
   survey:
+    # Label runs are filtered here; cron and dispatch runs carry no label and
+    # fall through.
+    if: >-
+      github.event_name != 'issues' ||
+      github.event.label.name == 'agent:implement-spec'
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -172,9 +174,8 @@ jobs:
       # nothing else — no checkout, no agent.
       GH_TOKEN: ${{ secrets.FACTORY_PAT }}
       GH_REPO: ${{ github.repository }}
-      # The router and the chain name the spec. A cron tick does not, and
-      # neither need a hand dispatch.
-      REQUESTED_SPEC: ${{ inputs.spec_issue }}
+      # Whichever of the three triggers fired, the spec number ends up here.
+      REQUESTED_SPEC: ${{ github.event.issue.number || inputs.spec_issue }}
 
     steps:
       - name: Find the spec and the frontier ticket

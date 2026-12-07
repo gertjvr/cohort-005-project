@@ -7,8 +7,7 @@ name: Agent — Review A Pull Request
 #   Someone puts the `agent:review` label on a pull request. The
 #   implementer does this itself for every pull request it opens, and so does
 #   agent-implement-spec.yml. Add it by hand to review again, or when that
-#   hand-off failed. agent-router.yml sees the label and dispatches this
-#   workflow with the PR's number and the head commit it was labelled at.
+#   hand-off failed.
 #
 # THE POINT OF THIS FILE: IT IS MEMORY-LESS
 #   This workflow shares nothing with the implementer run. No session, no
@@ -55,8 +54,7 @@ name: Agent — Review A Pull Request
 #     Contents and Pull requests: write. Keeping it out of the agent's
 #     environment is tidiness, not a wall: the agent shares the machine with
 #     the steps that push and post. The real defence is who can reach the
-#     agent — same-repo PRs only, and a label or dispatch only a
-#     collaborator can send.
+#     agent — same-repo PRs only, and a label only a collaborator can apply.
 #   secrets.GITHUB_TOKEN — supplied by Actions, used only for the checkout.
 #   The `agent:review` label. A fresh clone of this repository does not have
 #     it, and no workflow can create the label that starts it. Create it once:
@@ -64,26 +62,15 @@ name: Agent — Review A Pull Request
 #         --description "Ask the review workflow to read this pull request"
 #
 # A CAUTION THAT COMES WITH IT
-#   This runs on `workflow_dispatch`, which always has the secrets, whichever
-#   PR number it is handed. A `pull_request` trigger used to refuse fork PRs
-#   for free; a dispatch does not. So the first step reads the PR and stops
-#   the run if it comes from a fork, before any code from the PR is checked
-#   out. Keep that step first. Reviewing a stranger's code with a writable
-#   token is how a factory gets robbed.
+#   `pull_request` (not `pull_request_target`), so a PR from a fork runs with
+#   a read-only token and no secrets — no FACTORY_PAT either, so the run
+#   fails at its first `gh` call. That means this workflow will not review a
+#   fork PR. That is the correct trade: reviewing a stranger's code
+#   with a writable token is how a factory gets robbed.
 
 on:
-  workflow_dispatch:
-    inputs:
-      pr:
-        description: "The pull request number to review."
-        required: true
-        type: number
-      head_sha:
-        description: "The commit to review. Leave blank for the PR's current head."
-        required: false
-        type: string
-
-run-name: "Review PR #${{ inputs.pr }}"
+  pull_request:
+    types: [labeled]
 
 # A ceiling on the GITHUB_TOKEN, which only checks the code out. Reading the
 # PR and the ticket, pushing the fixes, posting the verdict and the inline
@@ -93,59 +80,29 @@ permissions:
 
 # One review per PR, never cancelled: a cancelled review would lose the
 # commits it made. A fresh `agent:review` waits for the one running. Only
-# `agent:review` dispatches this, so no other label can join the group.
+# that label joins the group: every other label gets a throwaway group of its
+# own, so labelling a PR under review `bug` queues nothing.
 concurrency:
-  group: agent-review-${{ inputs.pr }}
+  group: ${{ github.event.label.name == 'agent:review' && format('agent-review-{0}', github.event.pull_request.number) || format('ignore-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   review:
+    if: github.event.label.name == 'agent:review'
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
     env:
       GH_REPO: ${{ github.repository }}
-      PR_NUMBER: ${{ inputs.pr }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+      # Where the fixes go if the push to BRANCH is rejected. New every run.
+      FALLBACK_BRANCH: ${{ github.event.pull_request.head.ref }}-${{ github.run_id }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      # BRANCH, FALLBACK_BRANCH, BASE_REF and HEAD_SHA are set by the first
-      # step, from the PR itself.
 
     steps:
-      - name: Read the pull request
-        # The dispatch carries only numbers, so the branches come from the PR.
-        # A fork PR stops here, before its code is checked out.
-        env:
-          GH_TOKEN: ${{ secrets.FACTORY_PAT }}
-          REQUESTED_SHA: ${{ inputs.head_sha }}
-        run: |
-          set -euo pipefail
-          gh pr view "$PR_NUMBER" \
-            --json state,isCrossRepository,headRefName,headRefOid,baseRefName \
-            > /tmp/pr.json
-          if [ "$(jq -r .isCrossRepository /tmp/pr.json)" != "false" ]; then
-            echo "::error::PR #$PR_NUMBER comes from a fork. The factory does not review fork PRs."
-            exit 1
-          fi
-          if [ "$(jq -r .state /tmp/pr.json)" != "OPEN" ]; then
-            echo "::error::PR #$PR_NUMBER is not open."
-            exit 1
-          fi
-          # The commit the label went on, so a push after the label is not
-          # reviewed by accident. A hand dispatch can leave it blank.
-          sha="${REQUESTED_SHA:-$(jq -r .headRefOid /tmp/pr.json)}"
-          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::'$sha' is not a commit SHA."
-            exit 1
-          fi
-          branch="$(jq -r .headRefName /tmp/pr.json)"
-          {
-            echo "BRANCH=$branch"
-            # Where the fixes go if the push to BRANCH is rejected. New every run.
-            echo "FALLBACK_BRANCH=$branch-${{ github.run_id }}"
-            echo "BASE_REF=$(jq -r .baseRefName /tmp/pr.json)"
-            echo "HEAD_SHA=$sha"
-          } >> "$GITHUB_ENV"
-
       - name: Transition labels
         # The trigger comes off, so putting it back on is how you retry.
         # `agent:in-progress` goes on until the run ends, however it ends.
@@ -166,7 +123,7 @@ jobs:
         with:
           # The PR's head, so the review's fixes are commits on top of it.
           # Full history: the review diffs it against the base.
-          ref: ${{ env.HEAD_SHA }}
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -344,7 +301,7 @@ jobs:
         # outside the diff, because GitHub rejects the whole review for one.
         env:
           GH_TOKEN: ${{ secrets.FACTORY_PAT }}
-          TARGET: ${{ steps.fallback.outputs.number || inputs.pr }}
+          TARGET: ${{ steps.fallback.outputs.number || github.event.pull_request.number }}
         run: |
           set -euo pipefail
           review="$RUNNER_TEMP/review-comments.json"
