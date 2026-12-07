@@ -127,7 +127,9 @@ on:
         required: false
         type: string
 
-run-name: ${{ inputs.spec_issue && format('Implement spec #{0}', inputs.spec_issue) || 'Implement spec (queue tick)' }}
+# Quoted: unquoted, YAML reads ` #` as the start of a comment and cuts the
+# expression off, and GitHub rejects the whole file.
+run-name: "${{ inputs.spec_issue && format('Implement spec #{0}', inputs.spec_issue) || 'Implement spec (queue tick)' }}"
 
 # A ceiling on the GITHUB_TOKEN, which now only checks the code out. Pushing,
 # labelling, commenting and dispatching all go through FACTORY_PAT.
