@@ -6,10 +6,10 @@ export function slugify(title: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return capLength(slug);
+  return truncateAtWordBoundary(slug);
 }
 
-function capLength(slug: string): string {
+function truncateAtWordBoundary(slug: string): string {
   if (slug.length <= MAX_SLUG_LENGTH) return slug;
   const lastBreak = slug.lastIndexOf("-", MAX_SLUG_LENGTH);
   if (lastBreak === -1) return slug.slice(0, MAX_SLUG_LENGTH);
