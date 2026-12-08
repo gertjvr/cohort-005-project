@@ -2,7 +2,7 @@ export function slugify(title: string): string {
   return title
     .trim()
     .toLowerCase()
-    .replace(/['’]/g, "")
+    .replace(/['\u2019]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 }
